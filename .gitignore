@@ -1,0 +1,164 @@
+# =============================================================================
+# SmartWatch AI Surveillance — .gitignore
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Environment & Secrets
+# -----------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+!.env.example          # keep the example template
+
+# -----------------------------------------------------------------------------
+# Python — Virtual Environments
+# -----------------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+.venv*/
+
+# -----------------------------------------------------------------------------
+# Python — Bytecode & Caches
+# -----------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+*.pyo
+*.pyd
+
+# -----------------------------------------------------------------------------
+# Python — Distribution / Build
+# -----------------------------------------------------------------------------
+dist/
+build/
+*.egg-info/
+*.egg
+.eggs/
+wheels/
+
+# -----------------------------------------------------------------------------
+# Python — Testing & Coverage
+# -----------------------------------------------------------------------------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.xml
+coverage.xml
+nosetests.xml
+
+# -----------------------------------------------------------------------------
+# Python — Type Checkers & Linters
+# -----------------------------------------------------------------------------
+.mypy_cache/
+.ruff_cache/
+.dmypy.json
+
+# -----------------------------------------------------------------------------
+# Database & Runtime Data
+# -----------------------------------------------------------------------------
+data/smartwatch.db
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/tmp*.db
+data/tmp*.db-shm
+data/tmp*.db-wal
+
+# Keep directory structure but ignore contents
+data/uploads/*
+data/videos/*
+!data/uploads/.gitkeep
+!data/videos/.gitkeep
+
+# -----------------------------------------------------------------------------
+# ML Model Weights (large binary files)
+# -----------------------------------------------------------------------------
+*.pt
+*.pth
+*.onnx
+*.weights
+*.h5
+*.pkl
+*.joblib
+models/
+
+# -----------------------------------------------------------------------------
+# Logs
+# -----------------------------------------------------------------------------
+*.log
+logs/
+*.out
+
+# -----------------------------------------------------------------------------
+# Frontend — Node.js
+# -----------------------------------------------------------------------------
+frontend/node_modules/
+frontend/.venv/
+node_modules/
+
+# Frontend build output
+frontend/dist/
+frontend/build/
+frontend/.cache/
+
+# Vite
+frontend/.vite/
+
+# TypeScript
+*.tsbuildinfo
+frontend/tsconfig.tsbuildinfo
+
+# -----------------------------------------------------------------------------
+# OS & Editor
+# -----------------------------------------------------------------------------
+# macOS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V8
+.Trashes
+Icon?
+ehthumbs.db
+Thumbs.db
+
+# VSCode
+.vscode/
+!.vscode/extensions.json
+
+# JetBrains / PyCharm
+.idea/
+*.iml
+
+# Vim / Emacs
+*.swp
+*.swo
+*~
+
+# -----------------------------------------------------------------------------
+# Docker
+# -----------------------------------------------------------------------------
+# Keep Dockerfiles but ignore local override files
+docker-compose.override.yml
+
+# -----------------------------------------------------------------------------
+# Miscellaneous
+# -----------------------------------------------------------------------------
+# Temporary / scratch files
+*.tmp
+*.bak
+*.orig
+fix_*.py
+diagnose_*.py
+
+# Jupyter Notebooks checkpoints
+.ipynb_checkpoints/
+
+# Package lock files (optional — remove these lines if you want to track them)
+# package-lock.json
+
+# Backup files
+*_backup.py

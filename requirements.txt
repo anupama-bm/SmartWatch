@@ -1,0 +1,68 @@
+# Core
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+websockets==12.0
+python-multipart==0.0.9
+pydantic==2.7.1
+pydantic-settings==2.2.1
+
+# AI / Vision
+ultralytics==8.2.0
+deepface==0.0.92
+supervision==0.20.0
+mediapipe==0.10.14
+opencv-python==4.9.0.80
+Pillow==10.3.0
+
+# Tracking & ML
+torch==2.2.2
+torchvision==0.17.2
+numpy==1.26.4
+scikit-learn==1.4.2
+scipy==1.13.0
+
+# NLP & Search
+sentence-transformers==2.7.0
+faiss-cpu==1.8.0
+openai-whisper==20240930
+spacy==3.8.4
+
+# Database
+aiosqlite==0.20.0
+
+# Security
+cryptography==42.0.5
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+
+# Notifications
+python-telegram-bot==21.1.1
+aiosmtplib==3.0.1
+
+# Cloud Storage
+boto3==1.34.101
+
+# OCR
+easyocr==1.7.1
+
+# Zone Logic
+shapely==2.0.4
+networkx==3.3
+
+# Reporting
+openai==1.30.1
+
+# Scheduling
+APScheduler==3.10.4
+
+# Audio
+tensorflow==2.16.1
+tensorflow-hub==0.16.1
+
+# Utilities
+pyyaml==6.0.1
+python-dotenv==1.0.1
+aiofiles==23.2.1
+httpx==0.27.0
+loguru==0.7.2
+rich==13.7.1

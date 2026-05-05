@@ -1,0 +1,132 @@
+system:
+  name: SmartWatch
+  version: "1.5"
+  log_level: INFO
+  data_dir: data
+  outputs_dir: outputs
+
+cameras:
+  - id: cam_01
+    name: "Front Entrance"
+    source: 0  # webcam index or RTSP URL
+    fps_limit: 15
+    resolution: [1280, 720]
+    enabled: true
+  - id: cam_02
+    name: "Parking Lot"
+    source: "rtsp://192.168.1.100:554/stream"
+    fps_limit: 10
+    resolution: [1280, 720]
+    enabled: false
+
+zones:
+  - name: "entrance"
+    cam_id: cam_01
+    polygon: [[0.0, 0.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]]
+    type: entrance
+    violence_sensitivity: 0.72
+    whitelist: []
+  - name: "restricted_room"
+    cam_id: cam_01
+    polygon: [[0.5, 0.5], [1.0, 0.5], [1.0, 1.0], [0.5, 1.0]]
+    type: restricted
+    violence_sensitivity: 0.65
+    whitelist: ["employee"]
+
+detection:
+  yolo_model: yolov8m
+  confidence_threshold: 0.45
+  iou_threshold: 0.5
+  classes_of_interest: [0, 2, 3, 5, 7]  # person, car, motorcycle, bus, truck
+  device: cpu
+
+tracking:
+  max_lost: 30
+  min_hits: 3
+
+face_recognition:
+  model: Facenet512
+  similarity_threshold: 0.72
+  enrollment_quality_min: 0.82
+  enrollment_angles: 4
+  liveness_ear_threshold: 0.22
+  liveness_laplacian_min: 80.0
+
+violence_detection:
+  enabled: true
+  p1_slowfast_threshold: 0.72
+  p1_weight: 0.50
+  p2_mediapipe_min_indicators: 3
+  p2_weight: 0.30
+  p3_mlp_threshold: 0.68
+  p3_weight: 0.20
+  fpss_consensus_min: 2
+  temporal_window_frames: 8
+  temporal_debounce_secs: 6
+  clip_scene_nonviolent_threshold: 0.65
+
+anomaly:
+  min_samples_for_baseline: 50
+  cold_start_risk_cap: 60
+  loitering_threshold_secs: 120
+  abandoned_object_threshold_secs: 300
+
+notifications:
+  telegram:
+    enabled: false
+    bot_token: ""
+    chat_id: ""
+    retry_max: 5
+    retry_backoff_base: 2
+  email:
+    enabled: false
+    smtp_host: smtp.gmail.com
+    smtp_port: 587
+    sender: ""
+    password: ""
+    recipient: ""
+  severity_levels: [CRITICAL]
+
+cloud_storage:
+  provider: none  # cloudflare_r2 | backblaze_b2 | none
+  bucket: ""
+  endpoint_url: ""
+  access_key: ""
+  secret_key: ""
+  region: auto
+  delete_local_after_upload: true
+
+plate_ocr:
+  enabled: true
+  confidence_threshold: 0.75
+  clahe_clip_limit: 2.0
+  majority_voting_frames: 5
+
+audio:
+  enabled: false
+  yamnet_threshold: 0.7
+
+voice_query:
+  model: base  # tiny | base | small | medium | large
+  language: en
+
+reports:
+  openai_api_key: ""
+  model: gpt-4o
+  async_generation: true
+
+encryption:
+  key_env_var: SMARTWATCH_AES_KEY
+
+api:
+  host: 0.0.0.0
+  port: 8000
+  cors_origins:
+    - http://localhost:5173
+    - http://localhost:3000
+  ws_event_buffer_size: 100
+  hls_segment_secs: 0.5
+
+dry_run:
+  required_before_live: true
+  duration_mins: 30
