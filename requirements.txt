@@ -24,8 +24,9 @@ scipy==1.13.0
 # NLP & Search
 sentence-transformers==2.7.0
 faiss-cpu==1.8.0
-openai-whisper==20240930
-spacy==3.8.4
+openai-whisper
+#openai-whisper==20231117
+spacy==3.7.4
 
 # Database
 aiosqlite==0.20.0

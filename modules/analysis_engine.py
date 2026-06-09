@@ -123,6 +123,8 @@ class PersonDetector(BaseDetector):
         try:
             from ultralytics import YOLO
             self._model = YOLO("yolov8n.pt")
+            dummy = np.zeros((240, 320, 3), dtype=np.uint8)
+            self._model.predict(dummy, verbose=False)
             logger.info("PersonDetector: YOLOv8n loaded")
         except Exception as e:
             logger.warning(f"PersonDetector: YOLOv8n not available ({e}), skipping person detection")
@@ -132,7 +134,7 @@ class PersonDetector(BaseDetector):
         if self._model is None:
             return []
         try:
-            results = self._model.predict(frame, classes=[0], conf=0.4, verbose=False)
+            results = self._model.predict(frame, classes=[0], conf=0.25, verbose=False)
             if not results:
                 return []
             h, w = frame.shape[:2]
@@ -216,88 +218,120 @@ class AnomalyScorer(BaseDetector):
 
 class ViolenceDetector(BaseDetector):
     """
-    Frame-level violence detector using optical flow.
-    Skips B-frames (near-zero motion frames from codec reconstruction).
+    Proximity-based violence detector.
+    Uses PersonDetector bboxes — no separate YOLO load.
+    Tuned from diagnose_and_fix.py output:
+      Fight min_dist: 0.176-0.333, Non-fight: 0.283+
     """
     name = "violence"
     priority = 3
 
-    BFRAME_THRESHOLD = 0.05   # mean_flow below this = B-frame, skip it
-    MIN_HISTORY = 8           # need this many real frames before scoring
+    PROXIMITY_THRESHOLD = 0.20
+    SUSTAINED_FRAMES = 4
 
     def __init__(self):
-        self._prev_real_gray = None   # last non-B-frame
-        self._real_flow_history: List[float] = []  # only real-frame flows
+        self._prev_gray = None
+        self._proximity_history: List[float] = []
+        self._motion_history: List[float] = []
         self._warmup = 0
+        self._current_person_dets: List[dict] = []
+
+    def set_persons(self, person_dets: List[dict]):
+        self._current_person_dets = person_dets
 
     def detect(self, frame: np.ndarray, frame_number: int, fps: float) -> List[dict]:
         self._warmup += 1
+        h, w = frame.shape[:2]
+
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        mean_flow = 0.0
+        max_flow = 0.0
+        if self._prev_gray is not None and self._prev_gray.shape == gray.shape:
+            flow = cv2.calcOpticalFlowFarneback(
+                self._prev_gray, gray, None, 0.5, 3, 15, 3, 5, 1.2, 0
+            )
+            mag, _ = cv2.cartToPolar(flow[..., 0], flow[..., 1])
+            mean_flow = float(mag.mean())
+            max_flow = float(mag.max())
+        self._prev_gray = gray
 
-        # Always need a previous frame to compute flow
-        if self._prev_real_gray is None or self._prev_real_gray.shape != gray.shape:
-            self._prev_real_gray = gray
+        if mean_flow < 0.04 and self._warmup > 20:
             return []
 
-        # Compute flow against last real frame
-        flow = cv2.calcOpticalFlowFarneback(
-            self._prev_real_gray, gray,
-            None, 0.5, 3, 15, 3, 5, 1.2, 0
+        self._motion_history.append(mean_flow)
+        if len(self._motion_history) > 90:
+            self._motion_history.pop(0)
+
+        # Proximity from PersonDetector results
+        persons = self._current_person_dets
+        person_count = len(persons)
+
+        min_dist = 99.0
+        closest_pair = None
+        if person_count >= 2:
+            boxes = []
+            for d in persons:
+                bbox = d.get("bbox")
+                if bbox:
+                    cx = (bbox[0] + bbox[2]) / 2
+                    cy = (bbox[1] + bbox[3]) / 2
+                    boxes.append((cx, cy, bbox))
+            for i in range(len(boxes)):
+                for j in range(i + 1, len(boxes)):
+                    dx = boxes[i][0] - boxes[j][0]
+                    dy = boxes[i][1] - boxes[j][1]
+                    d = (dx**2 + dy**2) ** 0.5
+                    if d < min_dist:
+                        min_dist = d
+                        closest_pair = (boxes[i][2], boxes[j][2])
+
+        self._proximity_history.append(min_dist if person_count >= 2 else 99.0)
+        if len(self._proximity_history) > 60:
+            self._proximity_history.pop(0)
+
+        if self._warmup < 25 or len(self._proximity_history) < self.SUSTAINED_FRAMES:
+            return []
+
+        recent_prox = self._proximity_history[-self.SUSTAINED_FRAMES:]
+        close_count = sum(1 for p in recent_prox if p < self.PROXIMITY_THRESHOLD)
+        valid_prox = [p for p in recent_prox if p < 99]
+        avg_recent_prox = sum(valid_prox) / len(valid_prox) if valid_prox else 99.0
+
+        proximity_violence = (
+            close_count >= self.SUSTAINED_FRAMES - 1 and
+            person_count >= 2 and
+            mean_flow > 0.40
         )
-        mag, _ = cv2.cartToPolar(flow[..., 0], flow[..., 1])
-        mean_flow = float(mag.mean())
-        max_flow = float(mag.max())
 
-        # Skip B-frames — they decode as near-static and corrupt history
-        if mean_flow < self.BFRAME_THRESHOLD:
+        # Optical flow spike fallback
+        flow_violence = False
+        if len(self._motion_history) >= 30:
+            recent_avg = sum(self._motion_history[-5:]) / 5
+            base_avg = sum(self._motion_history[-30:-5]) / 25
+            spike = recent_avg / (base_avg + 0.05)
+            flow_violence = False  # disabled — causes false positives and recent_avg > 0.7 and max_flow > 15.0
+
+        if not proximity_violence and not flow_violence:
             return []
 
-        # This is a real frame — update reference and history
-        self._prev_real_gray = gray
-        self._real_flow_history.append(mean_flow)
-        if len(self._real_flow_history) > 60:
-            self._real_flow_history.pop(0)
+        if proximity_violence:
+            confidence = min(
+                0.55
+                + max(0, self.PROXIMITY_THRESHOLD - avg_recent_prox) * 2.0
+                + min(mean_flow / 1.0, 1.0) * 0.1,
+                0.93
+            )
+        else:
+            confidence = 0.65
 
-        # Need enough real frames to establish a baseline
-        if len(self._real_flow_history) < 20:
-            return []
-
-        # Score against real-frame baseline only
-        recent = self._real_flow_history[-4:]
-        baseline_frames = self._real_flow_history[:-4]
-        recent_avg = sum(recent) / len(recent)
-        baseline_avg = sum(baseline_frames) / len(baseline_frames) if baseline_frames else recent_avg
-
-        spike_ratio = recent_avg / (baseline_avg + 0.05)
-
-        # Fire when: absolute motion is high OR spike above calm baseline
-        is_violent = (
-            mean_flow > 0.6 and
-            max_flow > 12.0 and
-            spike_ratio > 1.8
-        )
-
-        if not is_violent:
-            return []
-
-        # Confidence scaled to your footage's actual value ranges
-        confidence = min(
-            0.45
-            + min(mean_flow / 1.5, 1.0) * 0.25
-            + min(max_flow / 20.0, 1.0) * 0.15
-            + min((spike_ratio - 1.0) / 2.0, 1.0) * 0.15,
-            0.92
-        )
-
-        h, w = gray.shape
-        mag_blur = cv2.GaussianBlur(mag, (21, 21), 0)
-        _, _, _, max_loc = cv2.minMaxLoc(mag_blur)
-        mx, my = max_loc
-        pad = 80
-        x1 = max(0, mx - pad) / w
-        y1 = max(0, my - pad) / h
-        x2 = min(w, mx + pad) / w
-        y2 = min(h, my + pad) / h
+        if closest_pair:
+            b1, b2 = closest_pair
+            x1 = min(b1[0], b2[0])
+            y1 = min(b1[1], b2[1])
+            x2 = max(b1[2], b2[2])
+            y2 = max(b1[3], b2[3])
+        else:
+            x1, y1, x2, y2 = 0.0, 0.0, 1.0, 1.0
 
         return [{
             "type": "violent_motion",
@@ -306,12 +340,13 @@ class ViolenceDetector(BaseDetector):
             "metadata": {
                 "mean_flow": round(mean_flow, 3),
                 "max_flow": round(max_flow, 3),
-                "spike_ratio": round(spike_ratio, 2),
+                "person_count": person_count,
+                "min_dist": round(min_dist, 3),
+                "avg_proximity": round(avg_recent_prox, 3),
+                "sustained_close": close_count,
+                "method": "proximity" if proximity_violence else "flow_spike",
             },
         }]
-
-        self._prev_gray = gray
-        return detections
 
 
 # ─── Analysis pipeline ────────────────────────────────────────────────────────
@@ -340,9 +375,8 @@ class VideoAnalysisPipeline:
         self._running = False
         self._detectors: List[BaseDetector] = [
             MotionDetector(),
+            PersonDetector(),
             ViolenceDetector(),
-            # PersonDetector() disabled — too slow on CPU for batch video analysis
-            # Re-enable for live camera analysis only
         ]
         self._anomaly_scorer = AnomalyScorer()
 
@@ -469,12 +503,21 @@ class VideoAnalysisPipeline:
                 person_dets = []
 
                 for detector in sorted(self._detectors, key=lambda d: d.priority):
+                    if detector.name == "violence":
+                        continue 
                     dets = detector.detect(frame, frame_num, fps)
                     all_detections.extend(dets)
                     if detector.name == "motion":
                         motion_dets = dets
                     elif detector.name == "person":
                         person_dets = dets
+
+                for detector in self._detectors:
+                    if detector.name == "violence":
+                        detector.set_persons(person_dets)
+                        v_dets = detector.detect(frame, frame_num, fps)
+                        all_detections.extend(v_dets)
+                        break
 
                 # Anomaly scoring
                 anomaly = self._anomaly_scorer.score_combined(motion_dets, person_dets)
@@ -506,7 +549,7 @@ class VideoAnalysisPipeline:
                     results_buffer.clear()
 
                 # Generate alert for suspicious/violence detections
-                VIOLENCE_COOLDOWN = int(fps * 5)   # 5s between violence alerts
+                VIOLENCE_COOLDOWN = int(fps * 2)   # 5s between violence alerts
                 for det in all_detections:
                     is_violence = det["type"] in ("violent_motion",)
                     is_suspicious = det["type"] in ("suspicious_activity", "sudden_motion")
@@ -536,9 +579,10 @@ class VideoAnalysisPipeline:
                         "severity": "CRITICAL" if det["type"] == "violent_motion" else severity,
                         "risk_score": round(det["confidence"] * 100, 1),
                         "risk_reason": (
-                            f"Violence detected at {timestamp_secs:.1f}s in video: "
-                            f"optical flow={det['metadata'].get('mean_flow','?'):.1f} "
-                            f"spike={det['metadata'].get('spike_ratio','?'):.1f}x"
+                            f"Violence detected at {timestamp_secs:.1f}s: "
+                            f"persons={det['metadata'].get('person_count','?')} "
+                            f"proximity={det['metadata'].get('avg_proximity','?')} "
+                            f"flow={det['metadata'].get('mean_flow','?')}"
                             if det["type"] == "violent_motion"
                             else f"Video analysis at {timestamp_secs:.1f}s: {det['type']} conf={det['confidence']:.2f}"
                         ),
@@ -624,6 +668,6 @@ _pipeline: Optional[VideoAnalysisPipeline] = None
 def get_analysis_pipeline() -> VideoAnalysisPipeline:
     global _pipeline
     if _pipeline is None:
-        _pipeline = VideoAnalysisPipeline(workers=2)
+        _pipeline = VideoAnalysisPipeline(workers=1)
         _pipeline.start()
     return _pipeline

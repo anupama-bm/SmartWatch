@@ -105,10 +105,6 @@ export default function LoginPage({ onSuccess }: Props) {
             {loading ? 'Signing in…' : 'Sign In'}
           </button>
         </form>
-
-        <p style={{ fontSize: 11, color: 'var(--col-text-muted)', textAlign: 'center', marginTop: 20 }}>
-          PINs are generated on user creation via <code style={{ fontFamily: 'monospace' }}>POST /api/auth/users</code>
-        </p>
       </div>
     </div>
   )
