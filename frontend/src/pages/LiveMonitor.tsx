@@ -3,7 +3,7 @@ import React, { useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useAlertStore, useEventStore, useCameraStore } from '../store'
 import CameraGrid from '../components/CameraGrid'
-import { camerasApi, systemApi } from '../lib/api'
+import { camerasApi, systemApi, eventsApi } from '../lib/api'
 import { Activity, AlertTriangle, Camera, Shield } from 'lucide-react'
 import type { SWEvent } from '../store'
 
@@ -24,14 +24,13 @@ function StatCard({ label, value, color, icon: Icon }: {
 }
 
 export default function LiveMonitor() {
-  // Keep previous cameras so grid never flashes "0 cameras" during refetch
   const prevCamerasRef = useRef<any[]>([])
 
   const { data: camerasResp, isLoading: camsLoading } = useQuery({
     queryKey: ['managed-cameras'],
     queryFn: () => camerasApi.list(),
     refetchInterval: 30_000,
-    staleTime: 20_000,   // don't re-fetch if data is fresh
+    staleTime: 20_000,
   })
 
   const { data: statsResp } = useQuery({
@@ -40,7 +39,17 @@ export default function LiveMonitor() {
     refetchInterval: 5_000,
   })
 
+  // Fetch the 10 most recent events from the API so Recent Events is never
+  // empty just because the WS store hasn't received anything yet this session.
+  const { data: recentResp } = useQuery({
+    queryKey: ['recent-events'],
+    queryFn: () => eventsApi.list({ limit: 10, offset: 0 }),
+    refetchInterval: 10_000,
+  })
+  const apiRecentEvents: SWEvent[] = recentResp?.data?.events ?? []
+
   const alerts = useAlertStore((s) => s.alerts)
+  // liveEvents subscription: re-renders whenever WS pushes a new event
   const liveEvents = useEventStore((s) => s.liveEvents)
   const setCameras = useCameraStore((s) => s.setCameras)
 
@@ -52,13 +61,11 @@ export default function LiveMonitor() {
         id: c.id, name: c.name, source: c.source_uri ?? c.id, enabled: Boolean(c.enabled),
       }))
 
-    // Never go back to 0 — keep previous list while loading
     if (adapted.length > 0) {
       prevCamerasRef.current = adapted
       setCameras(adapted)
       return adapted
     }
-    // Still loading — return cached list so grid doesn't disappear
     if (camsLoading && prevCamerasRef.current.length > 0) {
       return prevCamerasRef.current
     }
@@ -73,6 +80,38 @@ export default function LiveMonitor() {
   const stats = statsResp?.data ?? {}
   const eventSummary = stats.events ?? {}
   const criticalCount = alerts.filter((a) => !a.dismissed && a.severity === 'CRITICAL').length
+
+  // Count live WS events that belong to today, so the stat card stays in
+  // sync with what's actually shown below without waiting for the next poll.
+  const todayStart = useMemo(() => {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    return d.getTime()
+  }, [])
+
+  const liveToday = useMemo(
+    () => liveEvents.filter((e) => new Date(e.timestamp).getTime() >= todayStart),
+    [liveEvents, todayStart]
+  )
+
+  // Base count from API + any live arrivals not yet reflected in the poll.
+  // The API count already includes events that were live when the last poll
+  // ran, so we only add the delta (live events newer than the last fetch).
+  const apiTodayCount: number = eventSummary.today_events ?? 0
+  // liveToday may include events already counted by the API (which polls every
+  // 5s). Use whichever is larger — if the WS is ahead of the poll, liveToday
+  // wins; once the poll catches up it takes over and liveToday becomes a no-op.
+  const eventsToday = Math.max(apiTodayCount, liveToday.length)
+
+  // Merge: live WS events first (newest arrivals), then API-fetched events
+  // for anything that arrived before this session or before WS connected.
+  // Deduplicate by cam_id + timestamp so nothing appears twice.
+  const recentEvents = useMemo(() => {
+    const liveSlice = liveEvents.slice(0, 10)
+    const liveKeys = new Set(liveSlice.map((e) => e.timestamp + e.cam_id))
+    const apiFill = apiRecentEvents.filter((e) => !liveKeys.has(e.timestamp + e.cam_id))
+    return [...liveSlice, ...apiFill].slice(0, 10)
+  }, [liveEvents, apiRecentEvents])
 
   return (
     <div>
@@ -94,7 +133,7 @@ export default function LiveMonitor() {
       <div style={{ display: 'flex', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>
         <StatCard label="Cameras Online" value={cameras.length} color="#16a34a" icon={Camera} />
         <StatCard label="Critical Alerts" value={criticalCount} color="#e03131" icon={AlertTriangle} />
-        <StatCard label="Events Today" value={eventSummary.today_events ?? 0} color="#3b5bdb" icon={Activity} />
+        <StatCard label="Events Today" value={eventsToday} color="#3b5bdb" icon={Activity} />
         <StatCard label="Total Events" value={eventSummary.total_events ?? 0} color="#7c3aed" icon={Shield} />
       </div>
 
@@ -108,31 +147,55 @@ export default function LiveMonitor() {
         <CameraGrid cameras={cameras} alertCameras={alertCameras} />
       )}
 
-      {liveEvents.length > 0 && (
-        <div style={{ marginTop: 24 }}>
-          <h3 style={{ fontSize: 15, marginBottom: 12 }}>Recent Events</h3>
-          <div className="card" style={{ overflow: 'hidden' }}>
-            {liveEvents.slice(0, 10).map((ev, i) => (
-              <EventRow key={`${ev.cam_id}-${ev.timestamp}-${i}`} event={ev} />
-            ))}
-          </div>
+      {/* Recent events — always rendered, not gated on liveEvents.length.
+          The list stays visible (empty state) so it doesn't jump in/out of
+          the layout as events arrive. */}
+      <div style={{ marginTop: 24 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <h3 style={{ fontSize: 15, margin: 0 }}>Recent Events</h3>
+          <span style={{ fontSize: 12, color: 'var(--col-text-muted)' }}>
+            {eventsToday} today{liveEvents.length > 0 ? ` · ${Math.min(liveEvents.length, 10)} shown` : ''}
+          </span>
         </div>
-      )}
+        <div className="card" style={{ overflow: 'hidden' }}>
+          {recentEvents.length === 0 ? (
+            <div style={{ padding: '20px 16px', fontSize: 13, color: 'var(--col-text-muted)', textAlign: 'center' }}>
+              No events yet — monitoring in progress
+            </div>
+          ) : (
+            recentEvents.map((ev, i) => (
+              <EventRow key={`${ev.cam_id}-${ev.timestamp}-${i}`} event={ev} />
+            ))
+          )}
+        </div>
+      </div>
     </div>
   )
 }
 
+const SEVERITY_COLORS: Record<string, string> = {
+  CRITICAL: '#e03131', HIGH: '#f76707', MEDIUM: '#f59f00', LOW: '#1971c2',
+}
+
 function EventRow({ event }: { event: SWEvent }) {
-  const badgeClass = `badge-${event.severity.toLowerCase()}`
+  const color = SEVERITY_COLORS[event.severity] ?? '#64748b'
   const time = new Date(event.timestamp).toLocaleTimeString()
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 16px', borderBottom: '1px solid var(--col-border)', fontSize: 13 }}>
-      <span className={badgeClass} style={{ borderRadius: 4, padding: '2px 8px', fontSize: 11, fontWeight: 600, whiteSpace: 'nowrap' }}>{event.severity}</span>
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: 12,
+      padding: '10px 16px', borderBottom: '1px solid var(--col-border)', fontSize: 13,
+    }}>
+      <span style={{
+        background: `${color}18`, color, borderRadius: 4,
+        padding: '2px 8px', fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0,
+      }}>
+        {event.severity}
+      </span>
       <span style={{ fontWeight: 500, flex: 1 }}>{event.event_type.replace(/_/g, ' ')}</span>
       <span style={{ color: 'var(--col-text-muted)' }}>{event.cam_id}</span>
       {event.zone_name && <span style={{ color: 'var(--col-text-muted)' }}>{event.zone_name}</span>}
-      {event.entity_label && <span style={{ fontWeight: 500 }}>👤 {event.entity_label}</span>}
-      <span style={{ color: 'var(--col-text-muted)', fontFamily: 'monospace', fontSize: 12 }}>{time}</span>
+      {event.entity_label && <span style={{ fontWeight: 500 }}>{event.entity_label}</span>}
+      <span style={{ color: 'var(--col-text-muted)', fontFamily: 'monospace', fontSize: 12, flexShrink: 0 }}>{time}</span>
     </div>
   )
 }

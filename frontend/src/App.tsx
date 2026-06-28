@@ -8,7 +8,8 @@ import React, { lazy, Suspense, useState, useEffect } from 'react'
 import { BrowserRouter, Routes, Route, NavLink, useLocation } from 'react-router-dom'
 import { useWebSocket } from './hooks/useWebSocket'
 import { useAlertStore } from './store'
-import AlertBanner from './components/AlertBanner'
+import AlertTray from './components/AlertTray'
+
 import {
   Monitor, List, Map, Search, Bell, Shield, GitBranch,
   ClipboardCheck, AlertTriangle, Swords, Settings, BarChart2,
@@ -125,7 +126,7 @@ function Sidebar({ username, onLogout }: { username: string; onLogout: () => voi
       {/* Footer with user + logout — only addition */}
       <div style={{ padding: '12px 16px', borderTop: '1px solid var(--col-border)', fontSize: 11, color: 'var(--col-text-muted)' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span>👤 {username}</span>
+          <span> {username}</span>
           <button
             onClick={onLogout}
             style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 11, color: 'var(--col-text-muted)', padding: 0 }}
@@ -158,7 +159,7 @@ function Layout({ username, onLogout, children }: { username: string; onLogout: 
     <div style={{ display: 'flex' }}>
       <Sidebar username={username} onLogout={onLogout} />
       <main style={{ marginLeft: 'var(--sidebar-w)', flex: 1, minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-        <AlertBanner />
+        <AlertTray />
         <div style={{ flex: 1, padding: '24px' }}>
           {children}
         </div>

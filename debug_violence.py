@@ -19,6 +19,7 @@ Architecture change based on empirical data from your footage:
 import argparse, sys, time
 from pathlib import Path
 from collections import deque
+from datetime import datetime, timezone
 import cv2, numpy as np
 
 ROOT = Path(__file__).parent
@@ -37,6 +38,45 @@ def find_videos():
     d = ROOT / "data" / "videos"
     if not d.exists(): return []
     return sorted(d.rglob("*.mp4"), key=lambda p: p.stat().st_size, reverse=True)
+
+
+# ── WebSocket push (best-effort — silently skips if backend not running) ──────
+def _push_alert(cam_id: str, t: float, p2_count: int, flow_score: float) -> None:
+    try:
+        from api.ws_manager import push_event_to_ws
+        from modules.event_logger import get_event_logger
+
+        event = {
+            "timestamp": datetime.fromtimestamp(time.time(), tz=timezone.utc).isoformat(),
+            "cam_id": cam_id,
+            "event_type": "violent_pose_detected",
+            "object_class": "person",
+            "zone_name": None,
+            "severity": "CRITICAL",
+            "risk_score": min(100.0, round(p2_count / 7.0 * 100, 1)),
+            "risk_reason": f"Debug scan t={t:.1f}s — P2={p2_count}/7 indicators, flow={flow_score:.3f}",
+            "authorised": False,
+            "track_id": None,
+            "entity_label": None,
+            "p1_score": 0.0,
+            "p2_indicators": p2_count,
+            "p3_score": flow_score,
+            "fpss_checks_passed": ["P2:primary_vote", "P3:motion_pass", "FPSS-5:temporal_pass"],
+        }
+
+        # Log to DB so it also appears in Event Feed
+        try:
+            el = get_event_logger()
+            event_id = el.log_sync(event)
+            if event_id:
+                event["id"] = event_id
+        except Exception:
+            pass  # DB logging optional — WS push still happens
+
+        push_event_to_ws(event)
+
+    except Exception:
+        pass  # Never crash debug script if backend is unavailable
 
 
 def run_diagnostic(video_path: str):
@@ -72,8 +112,13 @@ def run_diagnostic(video_path: str):
     fps   = cap.get(cv2.CAP_PROP_FPS) or 30.0
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     w, h  = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+    # Derive cam_id from the video's parent folder name (matches your data layout)
+    cam_id = Path(video_path).parent.name  # e.g. "cam_c3bb68e6"
+
     print(f"Video: {Path(video_path).name}")
-    print(f"  {total} frames @ {fps:.1f}fps  |  {w}×{h}  |  {total/fps:.1f}s\n")
+    print(f"  {total} frames @ {fps:.1f}fps  |  {w}×{h}  |  {total/fps:.1f}s")
+    print(f"  Camera ID: {cam_id}\n")
 
     window_votes = deque(maxlen=WINDOW_SIZE)
     last_alert_t = -999.0
@@ -84,7 +129,6 @@ def run_diagnostic(video_path: str):
     print("─" * 75)
 
     t_start = time.time()
-    import sys as _sys
 
     while True:
         ret, frame = cap.read()
@@ -106,13 +150,10 @@ def run_diagnostic(video_path: str):
         if p2_vote: p2_fires += 1
 
         # ── P3: low-motion suppressor ─────────────────────────────────────────
-        # Only suppress when flow is very low (static scene = cannot be fighting)
-        # Do NOT suppress when flow is high — that just means lots of movement,
-        # which includes both fights and walking. Let P2 handle that distinction.
         flow_suppressed = p3_ok and (flow_score < LOW_MOTION_THRESH)
         if flow_suppressed: suppressed += 1
 
-        # ── Consensus: P2 vote, optionally suppressed by P3 ──────────────────
+        # ── Consensus ────────────────────────────────────────────────────────
         consensus = bool(p2_vote) and not flow_suppressed
 
         # ── FPSS-5 temporal ───────────────────────────────────────────────────
@@ -120,14 +161,17 @@ def run_diagnostic(video_path: str):
         temp_score = sum(window_votes)
         temp_pass  = len(window_votes) >= REQUIRE_VOTES and temp_score >= REQUIRE_VOTES
 
-        # ── 8s cooldown ───────────────────────────────────────────────────────
+        # ── Cooldown ──────────────────────────────────────────────────────────
         in_cooldown = (t - last_alert_t) < COOLDOWN_SECS
         final = temp_pass and not in_cooldown
 
         result_str = ""
         if final:
-            alerts += 1; last_alert_t = t
+            alerts += 1
+            last_alert_t = t
             result_str = "🚨 ALERT"
+            # ── Push to UI ───────────────────────────────────────────────────
+            _push_alert(cam_id, t, p2_count, flow_score)
         elif in_cooldown and temp_pass:
             result_str = f"(cooldown {COOLDOWN_SECS-(t-last_alert_t):.0f}s)"
         elif temp_pass:
@@ -160,7 +204,7 @@ def run_diagnostic(video_path: str):
         print(f"  Try lowering REQUIRE_VOTES from {REQUIRE_VOTES} to 2 in this script.")
     elif alerts > 0:
         print(f"\nDIAGNOSIS: {alerts} alert(s) fired.")
-        # Count false positives based on known fight times
+        print(f"  {alerts} alert(s) pushed to UI via WebSocket.")
         print("  Check timestamps against known fight segments:")
         print("  Expected: t=18-34, 150-156, 251-260, 272-278, 286-290, 293-297, 310-313")
 

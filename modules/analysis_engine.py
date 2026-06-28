@@ -191,6 +191,9 @@ class AnomalyScorer(BaseDetector):
         score = 0.0
         if sudden:
             score += 0.4
+        # Baseline co-occurrence signal: visible person(s) plus any motion blob.
+        if person_count > 0 and motion_count > 0:
+            score += 0.2
         if person_count > 3:
             score += 0.2
         if motion_count > 5:

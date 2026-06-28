@@ -8,6 +8,8 @@ import queue
 import time
 import signal
 import sys
+from collections import deque
+import numpy as np
 from loguru import logger
 
 from core.config import load_config, get_config
@@ -19,6 +21,8 @@ from modules.violence_detector import get_violence_detector
 from modules.event_logger import get_event_logger
 from modules.notifier import get_notifier
 from modules.query_engine import get_query_engine
+from modules.cctv_preprocessor import CCTVFeedError, CCTVPreprocessor
+from modules.camera_calration import CameraRegistry
 from api.ws_manager import push_event_to_ws
 
 
@@ -45,6 +49,9 @@ class Pipeline:
         self._el = get_event_logger()
         self._notifier = get_notifier()
         self._qe = get_query_engine()
+        self._cctv_preprocessor = CCTVPreprocessor()
+        self._camera_registry = CameraRegistry(self.config)
+        self._vpd_buffers: dict[str, deque] = {}
 
     def start(self) -> None:
         logger.info("Starting SmartWatch pipeline...")
@@ -146,15 +153,31 @@ class Pipeline:
     def _run_vpd(self, det_frame: DetectionFrame, authorised_tracks: dict) -> None:
         """Run VPD in background thread."""
         try:
+            if det_frame.cam_id not in self._vpd_buffers:
+                self._vpd_buffers[det_frame.cam_id] = deque(maxlen=8)
+            self._vpd_buffers[det_frame.cam_id].append(det_frame.frame)
+
+            clip_frames = list(self._vpd_buffers[det_frame.cam_id])
+            source_fps, source_res = self._get_camera_stream_meta(det_frame.cam_id, det_frame.frame)
+            processed = self._cctv_preprocessor.process(
+                frames=np.asarray(clip_frames, dtype=np.uint8),
+                source_fps=source_fps,
+                source_res=source_res,
+            )
+            frame_for_vpd = processed.frames[-1]
+            camera_profile = self._camera_registry.get_profile(det_frame.cam_id)
+
             # Determine zone for this camera (first zone found)
             cam_zones = self._zone_engine.get_zones_for_camera(det_frame.cam_id)
             zone_name = cam_zones[0].name if cam_zones else None
 
             vpd_results = self._vpd.analyze_frame(
-                det_frame.frame,
+                frame_for_vpd,
                 det_frame,
                 zone_name=zone_name,
                 authorised_tracks=authorised_tracks,
+                camera_profile=camera_profile,
+                lighting_condition=processed.lighting_condition,
             )
 
             for vr in vpd_results:
@@ -174,6 +197,7 @@ class Pipeline:
                         "p2_indicators": vr.p2_indicators,
                         "p3_score": vr.p3_score,
                         "fpss_checks_passed": vr.fpss_checks,
+                        "lighting_condition": processed.lighting_condition,
                     }
                     event_id = self._el.log_sync(event_dict)
                     if event_id:
@@ -184,8 +208,26 @@ class Pipeline:
                 # Log VPD audit trail
                 self._log_vpd_audit(vr)
 
+        except CCTVFeedError as exc:
+            logger.warning(
+                "CCTV feed health failure for {}: {}",
+                det_frame.cam_id,
+                exc.metadata,
+            )
         except Exception as e:
             logger.error(f"VPD thread error: {e}")
+
+    def _get_camera_stream_meta(self, cam_id: str, frame) -> tuple[float, tuple[int, int]]:
+        """Returns best-effort source stream metadata for preprocessing."""
+        source_fps = 15.0
+        source_res = (int(frame.shape[1]), int(frame.shape[0]))
+        for cam in self.config.get("cameras", []):
+            if cam.get("id") == cam_id:
+                source_fps = float(cam.get("fps_limit", source_fps))
+                if "resolution" in cam and len(cam["resolution"]) == 2:
+                    source_res = (int(cam["resolution"][0]), int(cam["resolution"][1]))
+                break
+        return source_fps, source_res
 
     def _log_vpd_audit(self, vr) -> None:
         from db.schema import get_db_sync
@@ -253,3 +295,7 @@ def run_pipeline_standalone() -> None:
     logger.info("Pipeline running. Press Ctrl+C to stop.")
     while True:
         time.sleep(1)
+
+
+
+#7d7c3e2a92c0857ab0e82e0a7a3947da9ae912b4

@@ -19,6 +19,24 @@ On MacBook Air M1 CPU:  ~90 minutes
 On Intel i5 CPU:        ~2.5 hours
 
 Output: training/vpd_mlp_v1.pth  (replaces your current checkpoint)
+
+Distribution-shift note:
+    RWF-2000 is mostly filmed with regular/mobile cameras and can underrepresent
+    CCTV deployment conditions (fixed high mounts, low FPS, compression noise,
+    IR night mode). Evaluate this model as a starting point, not a final CCTV
+    benchmark.
+
+Recommended CCTV re-benchmark protocol:
+    1. Build a held-out CCTV validation set from production-like cameras.
+    2. Keep camera/time-of-day stratified splits (day/night, indoor/outdoor).
+    3. Measure precision/recall by zone and mount height, not only global F1.
+    4. Compare baseline RWF-only training versus CCTV-adapted fine-tuning.
+
+Suggested augmentation to simulate CCTV conditions:
+    - Temporal downsampling to 10-15 FPS.
+    - H.264 re-encode at higher compression rates.
+    - Resolution downscale to 360p followed by upscale.
+    - Greyscale conversion to emulate IR/night feeds.
 """
 
 import os

@@ -11,12 +11,20 @@ cameras:
     source: 0  # webcam index or RTSP URL
     fps_limit: 15
     resolution: [1280, 720]
+    mount_height_m: 3.2
+    fov_degrees: 92.0
+    ir_mode: false
+    location_zone: "entrance"
     enabled: true
   - id: cam_02
     name: "Parking Lot"
     source: "rtsp://192.168.1.100:554/stream"
     fps_limit: 10
     resolution: [1280, 720]
+    mount_height_m: 5.5
+    fov_degrees: 104.0
+    ir_mode: true
+    location_zone: "parking"
     enabled: false
 
 zones:
@@ -64,6 +72,11 @@ violence_detection:
   temporal_window_frames: 8
   temporal_debounce_secs: 6
   clip_scene_nonviolent_threshold: 0.65
+  clip_quality_min_threshold: 0.4
+  topdown_reweighting:
+    mount_height_threshold_m: 4.0
+    p2_weight: 0.15
+    p3_weight: 0.35
 
 anomaly:
   min_samples_for_baseline: 50

@@ -1,38 +1,43 @@
 // EventFeed.tsx — Virtualised 100k+ events, WS live append
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { eventsApi } from '../lib/api'
 import { useEventStore } from '../store'
-import { Search, Filter, RefreshCw } from 'lucide-react'
+import { Search, RefreshCw } from 'lucide-react'
 import type { SWEvent } from '../store'
 
 const SEVERITY_COLORS: Record<string, string> = {
   CRITICAL: '#e03131', HIGH: '#f76707', MEDIUM: '#f59f00', LOW: '#1971c2',
 }
 
-const EVENT_ICONS: Record<string, string> = {
-  unauthorized_zone_entry: '🚫',
-  violent_pose_detected: '⚠️',
-  loitering: '🔶',
-  abandoned_object: '📦',
-  unknown_person: 'ℹ️',
-}
-
-function EventCard({ event }: { event: SWEvent }) {
+function EventCard({ event, isNew }: { event: SWEvent; isNew?: boolean }) {
   const [expanded, setExpanded] = useState(false)
+  const cardRef = useRef<HTMLDivElement>(null)
   const sev = event.severity
   const color = SEVERITY_COLORS[sev] ?? '#64748b'
-  const icon = EVENT_ICONS[event.event_type] ?? '•'
   const time = new Date(event.timestamp).toLocaleString()
+
+  // Briefly highlight newly appended live events
+  useEffect(() => {
+    if (!isNew || !cardRef.current) return
+    const el = cardRef.current
+    el.style.transition = 'background 0s'
+    el.style.background = `${color}12`
+    const t = setTimeout(() => {
+      el.style.transition = 'background 1.2s ease'
+      el.style.background = ''
+    }, 50)
+    return () => clearTimeout(t)
+  }, [isNew, color])
 
   return (
     <div
+      ref={cardRef}
       className="card"
       style={{ marginBottom: 8, cursor: 'pointer', transition: 'box-shadow 0.15s' }}
       onClick={() => setExpanded(!expanded)}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px' }}>
-        <span style={{ fontSize: 16 }}>{icon}</span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 13 }}>
             {event.event_type.replace(/_/g, ' ')}
@@ -98,6 +103,20 @@ export default function EventFeed() {
   const liveEvents = useEventStore((s) => s.liveEvents)
   const PER_PAGE = 50
 
+  // Track which event keys are freshly arrived from the live store
+  const prevLiveKeys = useRef<Set<string>>(new Set())
+  const newLiveKeys = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    const currentKeys = new Set(liveEvents.map((e) => e.timestamp + e.cam_id))
+    const fresh = new Set<string>()
+    currentKeys.forEach((k) => {
+      if (!prevLiveKeys.current.has(k)) fresh.add(k)
+    })
+    newLiveKeys.current = fresh
+    prevLiveKeys.current = currentKeys
+  }, [liveEvents])
+
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['events', filterSev, filterType, page],
     queryFn: () => eventsApi.list({
@@ -106,23 +125,25 @@ export default function EventFeed() {
       limit: PER_PAGE,
       offset: page * PER_PAGE,
     }),
+    // Reduce polling interval — live events arrive via WS; this just keeps
+    // the paginated store in sync and catches anything WS missed.
     refetchInterval: 15_000,
   })
 
   const storedEvents: SWEvent[] = data?.data?.events ?? []
   const total: number = data?.data?.total ?? 0
 
-  // Merge live events with stored, deduplicate by id/timestamp
+  // Merge live events with stored, deduplicate by id/timestamp.
+  // liveEvents is listed as a dep so the memo re-runs the moment the WS
+  // store updates — no manual refresh needed.
   const allEvents = useMemo(() => {
-    const stored = storedEvents
     const live = liveEvents.filter((e) => {
       if (filterSev && e.severity !== filterSev) return false
       if (filterType && e.event_type !== filterType) return false
       return true
     })
-    // Live events first, then stored
     const liveSet = new Set(live.map((e) => e.timestamp + e.cam_id))
-    const deduped = stored.filter((e) => !liveSet.has(e.timestamp + e.cam_id))
+    const deduped = storedEvents.filter((e) => !liveSet.has(e.timestamp + e.cam_id))
     return [...live, ...deduped]
   }, [storedEvents, liveEvents, filterSev, filterType])
 
@@ -135,12 +156,29 @@ export default function EventFeed() {
     )
   }, [allEvents, search])
 
+  // Live event count badge shown when the user has scrolled away / filtered
+  const liveCount = liveEvents.filter((e) => {
+    if (filterSev && e.severity !== filterSev) return false
+    if (filterType && e.event_type !== filterType) return false
+    return true
+  }).length
+
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
         <div>
           <h1 style={{ fontSize: 22, marginBottom: 2 }}>Event Feed</h1>
-          <div style={{ fontSize: 13, color: 'var(--col-text-muted)' }}>{total.toLocaleString()} total events</div>
+          <div style={{ fontSize: 13, color: 'var(--col-text-muted)', display: 'flex', alignItems: 'center', gap: 8 }}>
+            {total.toLocaleString()} total events
+            {liveCount > 0 && (
+              <span style={{
+                background: '#e03131', color: '#fff',
+                borderRadius: 10, padding: '1px 7px', fontSize: 11, fontWeight: 700,
+              }}>
+                {liveCount} live
+              </span>
+            )}
+          </div>
         </div>
         <button onClick={() => refetch()} className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <RefreshCw size={14} /> Refresh
@@ -189,9 +227,16 @@ export default function EventFeed() {
         <div style={{ textAlign: 'center', color: 'var(--col-text-muted)', padding: 60 }}>No events found</div>
       ) : (
         <>
-          {filtered.map((event, i) => (
-            <EventCard key={`${event.cam_id}-${event.timestamp}-${i}`} event={event} />
-          ))}
+          {filtered.map((event, i) => {
+            const key = event.timestamp + event.cam_id
+            return (
+              <EventCard
+                key={`${event.cam_id}-${event.timestamp}-${i}`}
+                event={event}
+                isNew={newLiveKeys.current.has(key)}
+              />
+            )
+          })}
 
           {/* Pagination */}
           <div style={{ display: 'flex', justifyContent: 'center', gap: 10, marginTop: 20 }}>
@@ -201,7 +246,7 @@ export default function EventFeed() {
               className="btn-primary"
               style={{ opacity: page === 0 ? 0.4 : 1 }}
             >
-              ← Previous
+              Previous
             </button>
             <span style={{ padding: '8px 16px', fontSize: 13, color: 'var(--col-text-muted)' }}>
               Page {page + 1} of {Math.max(1, Math.ceil(total / PER_PAGE))}
@@ -212,7 +257,7 @@ export default function EventFeed() {
               className="btn-primary"
               style={{ opacity: (page + 1) * PER_PAGE >= total ? 0.4 : 1 }}
             >
-              Next →
+              Next
             </button>
           </div>
         </>

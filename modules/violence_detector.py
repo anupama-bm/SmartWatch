@@ -40,6 +40,8 @@ from loguru import logger
 
 from core.config import get_config
 from modules.detector import DetectionFrame, Detection
+from modules.camera_calration import CameraProfile, CameraRegistry
+from modules.lighting_detector import LightingCondition
 
 
 @dataclass
@@ -192,13 +194,14 @@ class P3OpticalFlowClassifier:
     def analyze(self, frame: np.ndarray) -> float:
         """
         Returns violence score 0.0–1.0.
-        0.0 on first frame (no previous frame to compare).
+        -1.0 on first frame (no previous frame to compare).
         """
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
         if self._prev_gray is None:
             self._prev_gray = gray
-            return 0.0
+            # Signal "unavailable" so FPSS suppressor passes through at startup.
+            return -1.0
 
         try:
             # Farneback dense optical flow — all pixels get a motion vector
@@ -279,15 +282,16 @@ class FPSSGate:
         track_id: int,
         zone_name: Optional[str],
         p1_score: float,
-        p1_available: bool,
-        p2_count: int,
-        p2_available: bool,
-        p3_score: float,
-        p3_available: bool,
-        p1_threshold: float,
-        p2_min_indicators: int,
-        p3_threshold: float,
+        p1_available: bool = True,
+        p2_count: int = 0,
+        p2_available: bool = True,
+        p3_score: float = 0.0,
+        p3_available: bool = True,
+        p1_threshold: float = 0.72,
+        p2_min_indicators: int = 3,
+        p3_threshold: float = 0.05,
         clip_score: float = 0.0,
+        quality_score: float = 1.0,
         is_authorised: bool = False,
     ) -> Tuple[bool, int, List[str]]:
         checks = []
@@ -315,6 +319,8 @@ class FPSSGate:
         else:
             checks.append("P2:excluded(unavailable)")
 
+        votes = sum(available_votes)
+
         # P3 optical flow = LOW-MOTION SUPPRESSOR, not a co-voter.
         # flow < threshold → static scene → cannot be fight → block alert.
         # flow >= threshold → motion present → let P2 decide.
@@ -330,7 +336,6 @@ class FPSSGate:
             checks.append("P3:suppressor_unavailable(pass_through)")
 
         n_available = len(available_votes)
-        votes = sum(available_votes)
 
         # With P3 as suppressor (not voter), we only need P2 to reach consensus.
         # Require at least 1 available voting pathway (P2 or P1).
@@ -345,7 +350,15 @@ class FPSSGate:
         checks.append("FPSS-2:confidence_floor_pass")
 
         clip_suppress_threshold = self.cfg.get("clip_suppress_threshold", 0.82)
-        if clip_score > clip_suppress_threshold:
+        min_quality = self.cfg.get("clip_quality_min_threshold", 0.4)
+        if quality_score <= min_quality:
+            logger.warning(
+                "FPSS-6 quality gate blocked CLIP suppression: quality={:.3f} <= {:.3f}",
+                quality_score,
+                min_quality,
+            )
+            checks.append(f"FPSS-6:quality_low_skip({quality_score:.2f})")
+        elif clip_score > clip_suppress_threshold:
             return False, votes, checks + [f"FPSS-6:clip_suppress({clip_score:.2f})"]
         checks.append(f"FPSS-6:clip_pass({clip_score:.2f})")
 
@@ -425,6 +438,31 @@ class CLIPSceneClassifier:
             logger.debug(f"CLIP error: {e}")
             return 0.0
 
+    def get_quality_score(self, frame: np.ndarray) -> float:
+        """Returns [0,1] quality score from blur and blockiness metrics."""
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        blur_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        blur_norm = min(1.0, blur_var / 120.0)
+        blockiness = self._dct_blockiness_score(gray)
+        block_norm = max(0.0, 1.0 - min(1.0, blockiness / 40.0))
+        return float((blur_norm + block_norm) / 2.0)
+
+    def _dct_blockiness_score(self, gray: np.ndarray) -> float:
+        """Estimates compression artifacts via 8x8 DCT high-frequency variance."""
+        h, w = gray.shape
+        h8 = (h // 8) * 8
+        w8 = (w // 8) * 8
+        if h8 < 8 or w8 < 8:
+            return 0.0
+        crop = gray[:h8, :w8].astype(np.float32)
+        blocks = []
+        for y in range(0, h8, 8):
+            for x in range(0, w8, 8):
+                block = crop[y : y + 8, x : x + 8]
+                dct = cv2.dct(block)
+                blocks.append(float(np.var(dct[4:, 4:])))
+        return float(np.mean(blocks)) if blocks else 0.0
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ViolenceDetector
@@ -437,6 +475,7 @@ class ViolenceDetector:
         self._p2 = P2JointAngleClassifier()
         self._p3 = P3OpticalFlowClassifier()
         self._clip = CLIPSceneClassifier()
+        self._camera_registry = CameraRegistry()
         self._fpss = FPSSGate(self.config)
         self._frame_buffers: Dict[str, deque] = {}
         self._lock = threading.Lock()
@@ -478,6 +517,8 @@ class ViolenceDetector:
         det_frame: DetectionFrame,
         zone_name: Optional[str] = None,
         authorised_tracks: Dict[int, dict] = None,
+        camera_profile: Optional[CameraProfile] = None,
+        lighting_condition: str = LightingCondition.UNKNOWN.value,
     ) -> List[VPDResult]:
         if authorised_tracks is None:
             authorised_tracks = {}
@@ -498,10 +539,17 @@ class ViolenceDetector:
             self._p3.analyze(frame)
             return results
 
+        if camera_profile is None:
+            camera_profile = self._camera_registry.get_profile(det_frame.cam_id)
+
         p2_count, _ = self._p2.analyze(frame)
         p3_score = self._p3.analyze(frame)
         clip_score = self._clip.get_nonviolent_score(frame)
+        quality_score = self._clip.get_quality_score(frame)
         p1_score = self._get_p1_score(frame, det_frame.cam_id)
+        p2_required = self._scaled_p2_threshold(
+            self.config.get("p2_mediapipe_min_indicators", 3), camera_profile
+        )
 
         for person in persons:
             is_auth = person.track_id in authorised_tracks
@@ -517,9 +565,10 @@ class ViolenceDetector:
                 p3_score=p3_score,
                 p3_available=self._p3.is_available,
                 p1_threshold=self.config.get("p1_slowfast_threshold", 0.72),
-                p2_min_indicators=self.config.get("p2_mediapipe_min_indicators", 3),
+                p2_min_indicators=p2_required,
                 p3_threshold=self.config.get("p3_flow_low_motion_threshold", 0.05),
                 clip_score=clip_score,
+                quality_score=quality_score,
                 is_authorised=is_auth,
             )
 
@@ -529,13 +578,16 @@ class ViolenceDetector:
             if detected or vote_count >= 1:
                 skeleton_frame = self._draw_skeleton(frame) if detected else None
                 conf_parts = []
+                p1_weight, p2_weight, p3_weight = self._effective_weights(camera_profile)
                 if self._p1_available:
-                    conf_parts.append(self.config.get("p1_weight", 0.5) * p1_score)
+                    conf_parts.append(p1_weight * p1_score)
                 if self._p2.is_available:
-                    conf_parts.append(self.config.get("p2_weight", 0.3) * (p2_count / 7.0))
+                    conf_parts.append(p2_weight * (p2_count / 7.0))
                 if self._p3.is_available:
-                    conf_parts.append(self.config.get("p3_weight", 0.2) * p3_score)
+                    conf_parts.append(p3_weight * p3_score)
                 confidence = sum(conf_parts) / max(len(conf_parts), 1)
+                if lighting_condition == LightingCondition.IR_NIGHT.value:
+                    confidence = max(0.0, confidence - 0.05)
 
                 results.append(VPDResult(
                     cam_id=det_frame.cam_id,
@@ -553,6 +605,32 @@ class ViolenceDetector:
                 ))
 
         return results
+
+    def _scaled_p2_threshold(self, base_threshold: int, profile: CameraProfile) -> int:
+        """Scales P2 indicator threshold using camera mount geometry."""
+        # Geometry correction: threshold_scaled = base_threshold * (mount_height_m / 3.0)
+        # A higher mount compresses vertical body angles, so we require more indicators.
+        scaled = int(round(base_threshold * (profile.mount_height_m / 3.0)))
+        return max(1, min(7, scaled))
+
+    def _effective_weights(self, profile: CameraProfile) -> tuple[float, float, float]:
+        """Applies top-down geometry reweighting for ensemble confidence."""
+        p1_weight = float(self.config.get("p1_weight", 0.50))
+        p2_weight = float(self.config.get("p2_weight", 0.30))
+        p3_weight = float(self.config.get("p3_weight", 0.20))
+        reweight_cfg = self.config.get("topdown_reweighting", {})
+        trigger_height = float(reweight_cfg.get("mount_height_threshold_m", 4.0))
+        if profile.mount_height_m > trigger_height:
+            p2_weight = float(reweight_cfg.get("p2_weight", 0.15))
+            p3_weight = float(reweight_cfg.get("p3_weight", 0.35))
+            logger.debug(
+                "Top-down reweighting active: camera_id={} weights=(p1={:.2f}, p2={:.2f}, p3={:.2f})",
+                profile.camera_id,
+                p1_weight,
+                p2_weight,
+                p3_weight,
+            )
+        return p1_weight, p2_weight, p3_weight
 
     def _get_p1_score(self, frame: np.ndarray, cam_id: str) -> float:
         with self._lock:
