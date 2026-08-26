@@ -1,0 +1,1 @@
+# SmartWatch test package

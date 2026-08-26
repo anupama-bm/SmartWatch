@@ -1,0 +1,22 @@
+{
+  "model_name": "vpd_mlp_final",
+  "architecture": "ViolenceMLPv2",
+  "input_dim": 2176,
+  "num_frames": 16,
+  "max_people": 2,
+  "num_keypoints": 17,
+  "includes_motion_features": true,
+  "best_val_loss": 0.6139192843437195,
+  "best_val_acc": 0.68,
+  "preprocessing_steps": [
+    "1. Sample 16 frames uniformly across video (np.linspace)",
+    "2. Run YOLOv8n-pose on each frame (conf=0.25)",
+    "3. Track up to 2 people across frames via nearest-center matching (not per-frame confidence reranking)",
+    "4. Normalize each person's keypoints relative to their own bounding box",
+    "5. Compute frame-to-frame differences (motion) and concatenate with position: shape becomes (16,2,17,4)",
+    "6. Flatten to 1D vector (2176 features)",
+    "7. Standardize using saved feat_mean/feat_std (NOT recomputed at inference time)"
+  ],
+  "decision_threshold": 0.4,
+  "threshold_selection_note": "Default 0.5 threshold gave poor Fight-class recall (56.7%) despite reasonable overall accuracy, due to class imbalance in model confidence. Swept thresholds 0.30-0.60 on a 60-video held-out sample (30 Fight/30 NonFight); 0.40 selected as it improves recall (56.7% -> 70.0%) AND precision (70.8% -> 75.0%) simultaneously vs. default 0.5."
+}

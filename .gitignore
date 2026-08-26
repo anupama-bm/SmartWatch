@@ -1,0 +1,58 @@
+# ==== Secrets ====
+.env
+
+# ==== Python ====
+__pycache__/
+*.pyc
+venv/
+.venv/
+*.egg-info/
+
+# ==== Node / Frontend ====
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# ==== Model weights & training artifacts (large binaries) ====
+*.pth
+*.pt
+*.npy
+training/vpd_mlp_final.pth
+training/epoch_14.pth
+training/vpd_feat_mean.npy
+training/vpd_feat_std.npy
+yolov8n.pt
+yolov8n-pose.pt
+
+# ==== Database ====
+*.db
+data/smartwatch.db
+
+# ==== Runtime-generated data ====
+events/
+outputs/
+*.jpg
+*.jpeg
+*.png
+!frontend/**/*.png
+!frontend/**/*.jpg
+
+# ==== Logs / debug output / scratch files ====
+*.log
+output_log.txt
+result.txt
+tree_output.txt
+clean_tree_output.txt
+
+# ==== OS / editor junk ====
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+mmaction_env/
+venv/
+.venv/
+env/
+
+mmaction2/

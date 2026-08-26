@@ -1,0 +1,40 @@
+# config/zones_p2.yaml
+#
+# Thresholds for the P2 (MediaPipe rule-based) violence detector.
+# Edit these numbers to tune sensitivity — no code changes needed.
+#
+# All distance/speed values are "normalized" because MediaPipe landmarks are
+# already 0-1 (fraction of frame width/height), so these thresholds work
+# regardless of camera resolution.
+
+global_thresholds:
+  wrist_speed_high: 1.8              # normalized units/sec — how fast a wrist must move to count as a "strike"
+  elbow_angle_change_high: 220.0     # degrees/sec — how fast an elbow angle must change to count as "rapid"
+  close_interaction_distance: 0.25   # normalized distance — how close two people must be to count as "close"
+  closing_speed_high: 0.6            # normalized units/sec — how fast two people must be approaching each other
+  forward_lean_hip_shoulder_gap: 15.0  # degrees — shoulder vs hip angle gap that counts as "leaning"
+  stationary_speed_low: 0.05         # normalized units/sec — below this counts as "not moving"
+  violence_score_threshold: 45      # final score (0-100) at/above which the decision becomes "Violence"
+
+# Per-zone overrides. Any zone not listed here just uses global_thresholds.
+# suppress_p2: true means P2 never fires in that zone at all (e.g. a gym,
+# where fast arm movement is normal and not violence) — mirrors FPSS-3 in
+# the main PRD (Zone Context Whitelist).
+zones:
+  gym:
+    suppress_p2: true
+
+  sports_court:
+    suppress_p2: true
+
+  loading_dock:
+    suppress_p2: true
+
+  main_entrance:
+    thresholds:
+      violence_score_threshold: 55   # slightly more sensitive at entrances
+
+  parking_lot:
+    thresholds:
+      close_interaction_distance: 0.30
+      violence_score_threshold: 55

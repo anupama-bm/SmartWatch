@@ -1,0 +1,44 @@
+version: '3.9'
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.backend
+    container_name: smartwatch_backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+      - ./.env:/app/.env:ro
+    environment:
+      - DB_PATH=/app/data/smartwatch.db
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../docker/Dockerfile.frontend
+    container_name: smartwatch_frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  ffmpeg:
+    image: jrottenberg/ffmpeg:4.4-ubuntu
+    container_name: smartwatch_ffmpeg
+    entrypoint: >
+      sh -c "echo 'FFmpeg HLS transcoder ready. Configure RTSP sources in config.yaml'"
+    restart: unless-stopped
+
+volumes:
+  smartwatch_data:

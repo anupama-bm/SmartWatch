@@ -1,0 +1,7 @@
+mediapipe>=0.10.14
+opencv-python-headless>=4.9.0
+numpy>=1.26.0
+PyYAML>=6.0
+fastapi>=0.110.0
+python-multipart>=0.0.9
+uvicorn>=0.29.0
